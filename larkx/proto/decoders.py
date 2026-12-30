@@ -138,20 +138,46 @@ def extract_rich_text(rich_text_dict):
     return text.strip()
 
 
+def extract_mentions(rich_text_dict) -> list:
+    """提取富文本里的 @ 元素: [{'user_id': ..., 'content': ...}]。"""
+    out = []
+    try:
+        dictionary = (rich_text_dict or {}).get('elements', {}).get('dictionary') or {}
+        for v in dictionary.values():
+            if not isinstance(v, dict) or enum_to_int(v.get('tag', 0)) != 5:
+                continue
+            prop = v.get('property')
+            if not prop:
+                continue
+            ap = P.AtProperty.FromString(prop)
+            out.append({'user_id': str(ap.userId or ''), 'content': str(ap.content or '')})
+    except Exception:
+        pass
+    return out
+
+
 def decode_message_content(message_type, content_bytes):
     try:
         if message_type == 4:
             tc = P.TextContent()
             tc.ParseFromString(content_bytes)
             d = protobuf_to_dict(tc)
-            text = extract_rich_text(d.get('richText', {})) or d.get('text', '')
+            rt = d.get('richText', {})
+            text = extract_rich_text(rt) or d.get('text', '')
+            mentions = extract_mentions(rt)
+            if mentions:
+                d['_mentions'] = mentions
             return (text, d)
         if message_type == 2:
             pc = P.PostContent()
             pc.ParseFromString(content_bytes)
             d = protobuf_to_dict(pc)
             title = d.get('title', '')
-            text = extract_rich_text(d.get('richText', {})) or d.get('text', '')
+            rt = d.get('richText', {})
+            text = extract_rich_text(rt) or d.get('text', '')
+            mentions = extract_mentions(rt)
+            if mentions:
+                d['_mentions'] = mentions
             return (f'[富文本] {title}\n{text}'.strip(), d)
         if message_type == 5:
             ic = P.ImageContent()
@@ -337,6 +363,8 @@ def message_dict(v: dict, at_me: bool = False, thread_chat: bool = False, chat_i
     summary, data = decode_message_content(message_type, v.get('content', b''))
     root_id = v.get('rootId') or ''
     scope, anchor = resolve_scope(v.get('id'), message_type, chat_type, root_id, v.get('threadId') or '', thread_chat)
+    if isinstance(data, dict) and at_me:
+        data['_at_me'] = True
     return {'msg_id': v.get('id'), 'msg_type': message_type, 'msg_type_name': MSG_TYPE_NAMES.get(message_type, str(message_type)),
             'from_id': v.get('fromId'), 'chat_id': v.get('chatId') or v.get('channelId') or str(chat_id), 'chat_type': chat_type,
             'chat_type_name': CHAT_TYPE_NAMES.get(chat_type, str(chat_type)), 'scope': scope, 'anchor': anchor, 'at_me': at_me,

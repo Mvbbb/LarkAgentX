@@ -21,6 +21,16 @@ BACKENDS = {
 }
 
 
+def agent_binary_name(cfg: dict=None, default: str='') -> str:
+    """Return the executable for the agent backend.
+
+    A non-empty ``agent_command`` setting overrides the backend's default
+    binary (e.g. ``~/.botmux/bin/llmbox-claude`` for the /ds LLMBox wrapper).
+    """
+    configured = str((cfg or {}).get('agent_command') or '').strip()
+    return os.path.expanduser(configured) if configured else default
+
+
 def _agent_path() -> str:
     """agent 里执行的 lark 要和当前进程是同一个安装(同一个 Python、同样版本的依赖)。
     PATH 里先找到的 lark 是别的 Python 装的时,把当前 Python 的脚本目录放到最前面。"""
@@ -123,6 +133,12 @@ class CliBackend(AgentBackend):
         row = self.storage.session_get(self._key(session_key))
         return bool(row and row.started)
 
+    def binary_path(self) -> str:
+        template = getattr(self, 'cmd_template', None)
+        if template:
+            return template.split()[0]
+        return agent_binary_name(self.cfg, self.binary)
+
     def model_args(self) -> list:
         return []
 
@@ -136,9 +152,12 @@ class CliBackend(AgentBackend):
     async def run(self, session_key: str, prompt: str, chat_id: str='', anchor: str='') -> str:
         skey = self._key(session_key)
         sess = self._session(skey, chat_id, anchor)
-        exe = shutil.which(self.binary)
+        binary = self.binary_path()
+        exe = shutil.which(binary)
+        if not exe and os.path.isabs(binary) and os.path.isfile(binary) and os.access(binary, os.X_OK):
+            exe = binary
         if not exe:
-            self.log.error(f'未找到 {self.binary} CLI,请确认已安装并在 PATH 中')
+            self.log.error(f'未找到 {binary} CLI,请确认已安装并在 PATH 中')
             return ''
         workdir = self.cfg.get('workdir') or None
         if workdir and not os.path.isdir(workdir):
@@ -149,7 +168,8 @@ class CliBackend(AgentBackend):
         self.log.info(f'调 agent [{session_key}]: {" ".join(args)} << {preview}' + ('…' if len(prompt) > 300 else ''))
         # 告诉 agent 里调用的 lark 命令:这是 agent 发的(加署名、标记),在哪个会话里(定时任务记到这个会话)
         env = {**os.environ, 'PATH': _agent_path(), 'LARKX_AGENT': '1', 'LARKX_ACCOUNT': self.account_id,
-               'LARKX_CHAT_ID': chat_id or '', 'LARKX_ANCHOR': anchor or ''}
+               'LARKX_CHAT_ID': chat_id or '', 'LARKX_ANCHOR': anchor or '',
+               'LARKX_AGENT_BACKEND': self.name, 'LARKX_SESSION_ID': str(sess.get('id') or '')}
         try:
             proc = await asyncio.create_subprocess_exec(
                 *args,
@@ -161,7 +181,7 @@ class CliBackend(AgentBackend):
                 start_new_session=True,     # 非 Windows: 自成一个进程组,结束时整组杀掉(Windows 上忽略)
             )
         except FileNotFoundError:
-            self.log.error(f'未找到 {self.binary} CLI,请确认已安装并在 PATH 中')
+            self.log.error(f'未找到 {binary} CLI,请确认已安装并在 PATH 中')
             return ''
         timeout = int(self.cfg.get('agent_timeout') or 0) or None
         try:

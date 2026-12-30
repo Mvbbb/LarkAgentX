@@ -230,6 +230,7 @@ class Manager:
             'remark': meta.get('name') or '',
             'autostart': bool(meta.get('autostart')),
             'agent_backend': cfg['agent_backend'],
+            'agent_command': cfg.get('agent_command') or '',
             'agent_model': cfg['agent_model'],
             'workdir': cfg['workdir'],
             'agent_timeout': cfg['agent_timeout'],
@@ -240,6 +241,7 @@ class Manager:
             'reply_mode': cfg['reply_mode'],
             'reply_signature': cfg['reply_signature'],
             'ack_reaction': bool(cfg['ack_reaction']),
+            'ack_reaction_emoji': cfg.get('ack_reaction_emoji') or 'OK',
             'deny_reply': cfg['deny_reply'],
             'memory_enabled': bool(cfg['memory_enabled']),
             'memory_review_at': cfg['memory_review_at'],
@@ -283,18 +285,22 @@ class Manager:
         self._apply_running(account_id)
         return {'agent_enabled': enabled}
 
-    def _session_key(self, cfg: dict, chat_id: str, anchor: str) -> str:
+    def _session_key(self, account_id: str, cfg: dict, chat_id: str, anchor: str) -> str:
         scope = cfg['context_scope']
         if scope == 'global':
             return 'global'
-        return str(chat_id) if scope == 'chat' else f'{chat_id}:{anchor or ""}'
+        if scope == 'chat':
+            return str(chat_id)
+        if scope == 'message' and not anchor and self.storage(account_id).get_chat_type(chat_id) == 1:
+            return str(chat_id)
+        return f'{chat_id}:{anchor or ""}'
 
     def reset_session(self, account_id: str, chat_id: str, anchor: str = '') -> dict:
         """和在飞书里发 /clear 一样: 清排队 + 换新 agent 会话。"""
         account_id = self.require(account_id)
         listener = self.listeners.get(account_id)
         cfg = listener.cfg if listener else accounts.get_settings(account_id)
-        key = self._session_key(cfg, chat_id, anchor)
+        key = self._session_key(account_id, cfg, chat_id, anchor)
         if listener and listener.dispatcher:
             return {'cleared': listener.dispatcher.clear_session(key)}
         get_backend(storage=self.storage(account_id), cfg=cfg, account_id=account_id).reset_session(key)

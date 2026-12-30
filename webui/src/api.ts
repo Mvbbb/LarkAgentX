@@ -97,6 +97,7 @@ export interface Settings {
   remark: string
   autostart: boolean
   agent_backend: string
+  agent_command: string
   agent_model: string
   workdir: string
   agent_timeout: number

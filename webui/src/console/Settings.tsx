@@ -245,6 +245,9 @@ export function SettingsPage({ account: a }: { account: Account }) {
                   </div>
                 </Field>
               </div>
+              <Field label="启动器 / 命令（可选）" hint="留空使用后端默认 CLI（claude / codex）；可填包装器路径，例如 ~/.botmux/bin/llmbox-claude。">
+                <Input value={s.agent_command || ''} onChange={(e) => set('agent_command', e.target.value)} placeholder="例如 ~/.botmux/bin/llmbox-claude" className="font-mono text-small" />
+              </Field>
               <Field label="工作目录（可选）" hint="Agent 在此目录下运行，可读写其中的文件。">
                 <Input value={s.workdir} onChange={(e) => set('workdir', e.target.value)} placeholder="留空用控制台所在目录" className="font-mono text-small" />
               </Field>
@@ -256,7 +259,7 @@ export function SettingsPage({ account: a }: { account: Account }) {
                 <Seg
                   value={s.context_scope}
                   onChange={(v) => set('context_scope', v)}
-                  options={[{ value: 'anchor', label: '会话 + 话题' }, { value: 'chat', label: '会话' }, { value: 'global', label: '全局共享' }]}
+                  options={[{ value: 'anchor', label: '会话 + 话题' }, { value: 'message', label: '每条群消息新话题' }, { value: 'chat', label: '会话' }, { value: 'global', label: '全局共享' }]}
                 />
                 <p className="mt-1.5 text-caption text-fg-3">决定哪些消息共用同一个 Agent 上下文。</p>
               </div>

@@ -18,6 +18,7 @@ DEFAULTS = {
     "storage_url": f"sqlite:///{DB_DEFAULT_PATH}",
     "context_scope": "anchor",
     "agent_backend": "claude",
+    "agent_command": "",
     "agent_model": "",
     "workdir": "",
     "agent_timeout": 7200,
@@ -27,6 +28,7 @@ DEFAULTS = {
     "reply_mode": "direct",
     "reply_signature": "",
     "ack_reaction": False,
+    "ack_reaction_emoji": "OK",
     "deny_reply": "",
     "memory_enabled": False,
     "memory_review_at": "00:00",
@@ -45,8 +47,8 @@ DEFAULTS = {
 }
 
 # 可以按账号覆盖(web 里设置)的配置项
-SETTING_KEYS = ("agent_backend", "agent_model", "workdir", "agent_timeout", "system_prompt", "context_scope", "mark_read", "reply_in_topic",
-                "reply_mode", "reply_signature", "ack_reaction", "deny_reply", "memory_enabled", "memory_review_at", "triggers")
+SETTING_KEYS = ("agent_backend", "agent_command", "agent_model", "workdir", "agent_timeout", "system_prompt", "context_scope", "mark_read", "reply_in_topic",
+                "reply_mode", "reply_signature", "ack_reaction", "ack_reaction_emoji", "deny_reply", "memory_enabled", "memory_review_at", "triggers")
 
 TRIGGER_ENV = {
     "prefix": "LARKX_TRIGGER_PREFIX",

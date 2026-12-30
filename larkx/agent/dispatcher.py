@@ -1,4 +1,5 @@
 import asyncio
+import re
 import time
 from datetime import datetime
 from xml.sax.saxutils import escape, quoteattr
@@ -41,6 +42,52 @@ def build_xml_message(m: dict) -> str:
     lines.append(f'  <content>{escape(str(m.get("content") or ""))}</content>')
     lines.append('</message>')
     return '\n'.join(lines)
+
+
+_RICH_PREFIX_RE = re.compile(r'^\[富文本\][ \t]*\r?\n?')
+_LEADING_AT_RE = re.compile(r'^(?:(?:@\S+|\[\@\])[ \t]*\r?\n?)+')
+
+
+def _strip_leading_mentions(msg: dict) -> str:
+    """去掉富文本头部和消息开头的 @mention，便于识别 `@我 /agent ...` 前缀指令。"""
+    text = (msg.get('content') or '').strip()
+    text = _RICH_PREFIX_RE.sub('', text).lstrip()
+    data = msg.get('content_data')
+    if isinstance(data, dict):
+        mentions = [m.get('content') for m in (data.get('_mentions') or []) if isinstance(m, dict) and m.get('content')]
+        changed = True
+        while changed and text:
+            changed = False
+            for m_text in mentions:
+                if text.startswith(m_text):
+                    text = text[len(m_text):].lstrip()
+                    changed = True
+    return _LEADING_AT_RE.sub('', text).lstrip()
+
+
+def _match_prefix(text: str, prefix: str) -> tuple:
+    """检查 text 是否以独立前缀开头，避免 `/agent` 误命中 `/agent-browser` 或 `/agent/xxx`。"""
+    if not text.startswith(prefix):
+        return False, ''
+    rest = text[len(prefix):]
+    if rest and prefix[-1:].isalnum() and re.match(r'[A-Za-z0-9_/-]', rest[0]):
+        return False, ''
+    return True, rest.lstrip()
+
+
+def _msg_mentions_user(msg: dict, user_id: str) -> bool:
+    if msg.get('at_me'):
+        return True
+    if not user_id:
+        return False
+    data = msg.get('content_data')
+    if isinstance(data, dict):
+        if data.get('_at_me'):
+            return True
+        for m in data.get('_mentions') or []:
+            if isinstance(m, dict) and str(m.get('user_id') or '') == str(user_id):
+                return True
+    return False
 
 
 def is_stale(msg: dict, now: float = None) -> bool:
@@ -102,9 +149,19 @@ class AgentDispatcher:
         scope = self.cfg['context_scope']
         if scope == 'global':
             return 'global'
+        chat_id = str(msg.get('chat_id') or '')
         if scope == 'chat':
-            return str(msg.get('chat_id'))
-        return f"{msg.get('chat_id')}:{msg.get('anchor') or ''}"
+            return chat_id
+        if scope == 'message':
+            # 群聊主会话按触发消息各自新开上下文（回复时锚定该消息成新话题，话题内后续消息共享）；
+            # 私聊没有话题，按会话保持上下文。
+            chat_type = msg.get('chat_type')
+            if not chat_type and self.storage and chat_id:
+                chat_type = self.storage.get_chat_type(chat_id)
+            if chat_type == 1:
+                return chat_id
+            return f"{chat_id}:{msg.get('anchor') or msg.get('msg_id') or ''}"
+        return f"{chat_id}:{msg.get('anchor') or ''}"
 
     def should_handle(self, msg: dict, my_user_id: str, self_chat: bool=False) -> bool:
         return self.check(msg, my_user_id, self_chat) == 'ok'
@@ -112,14 +169,18 @@ class AgentDispatcher:
     def check(self, msg: dict, my_user_id: str, self_chat: bool=False) -> str:
         """'ok' 交给 agent;'denied' 本该触发但发送者不在「只处理这些发送者」名单里;其他情况返回 'skip'。
         self_chat: 用户在「和自己的会话」里亲手发的,这是他自己开的入口,不看会话类型和名单,只看前缀/关键词/排除。"""
+        if msg.get('msg_type') in (6, 14):
+            return 'skip'
         if str(msg.get('from_id')) == str(my_user_id) and not self_chat:
             return 'skip'
         t = self.cfg.get('triggers') or {}
         content = (msg.get('content') or '').strip()
+        stripped = _strip_leading_mentions(msg)
         chat_id = str(msg.get('chat_id'))
         sender_id = str(msg.get('from_id'))
         type_name = {1: 'p2p', 2: 'group', 3: 'topic_group'}.get(msg.get('chat_type'), '')
-        if t.get('prefix') and (not content.startswith(t['prefix'])):
+        prefix = (t.get('prefix') or '').strip()
+        if prefix and not _match_prefix(stripped, prefix)[0]:
             return 'skip'
         if type_name == 'p2p' and not self_chat and t.get('dm_enabled', True) is False:
             return 'skip'
@@ -138,7 +199,7 @@ class AgentDispatcher:
         keywords = t.get('keywords') or []
         if keywords and (not any((kw in content for kw in keywords))):
             return 'skip'
-        if t.get('group_at_only') and type_name in ('group', 'topic_group') and (not msg.get('at_me')):
+        if t.get('group_at_only') and type_name in ('group', 'topic_group') and (not _msg_mentions_user(msg, my_user_id)):
             return 'skip'
         senders = [str(x) for x in t.get('include_senders') or []]
         if senders and sender_id not in senders and not self_chat:
@@ -147,11 +208,15 @@ class AgentDispatcher:
 
     async def submit(self, msg: dict, chat_name: str='', sender_name: str='', my_user_id: str='', self_chat: bool=False):
         is_owner = str(msg.get('from_id')) == str(my_user_id)
-        cmd, remainder = self._parse_command(msg.get('content') or '')
-        if cmd and is_owner and (remainder == '' or self_chat):
-            # 你本人在任何会话里发的 /stop、/clear 都管用;带后续内容的写法只在「和自己的会话」里认
-            await self._run_command(cmd, remainder, msg, chat_name, sender_name)
-            return
+        exclude = {str(x) for x in (self.cfg.get('triggers') or {}).get('exclude_chats') or []}
+        if str(msg.get('chat_id')) not in exclude:
+            cmd, remainder = self._parse_command(msg, self_chat=self_chat)
+            if cmd and is_owner and (remainder == '' or self_chat):
+                # 和自己的会话允许裸 /stop、/clear；外部会话若配了前缀则需带前缀（如 /agent /stop），避免误拦发给其他 bot 的指令
+                await self._run_command(cmd, remainder, msg, chat_name, sender_name)
+                return
+        else:
+            cmd, remainder = None, None
         verdict = self.check(msg, my_user_id, self_chat)
         if verdict == 'denied':
             if self.denied and self.cfg.get('deny_reply'):
@@ -258,12 +323,18 @@ class AgentDispatcher:
         self.memory_seen.pop(session_key, None)
         return n
 
-    def _parse_command(self, content: str):
+    def _parse_command(self, msg_or_text, self_chat: bool=False):
         t = self.cfg.get('triggers') or {}
-        prefix = t.get('prefix') or ''
-        c = content.strip()
-        if prefix and c.startswith(prefix):
-            c = c[len(prefix):].lstrip()
+        prefix = (t.get('prefix') or '').strip()
+        c = _strip_leading_mentions(msg_or_text) if isinstance(msg_or_text, dict) else (msg_or_text or '').strip()
+        has_prefix = False
+        if prefix:
+            matched, rest = _match_prefix(c, prefix)
+            if matched:
+                c = rest
+                has_prefix = True
+            elif not self_chat:
+                return None, None
         for cmd in ('/clear', '/stop'):
             if c == cmd:
                 return cmd[1:], ''
@@ -326,8 +397,11 @@ class AgentDispatcher:
 
     async def handle_message(self, session_key: str, msg: dict):
         prompt = self.build_prompt(session_key, msg)
+        effective_anchor = msg.get('anchor') or ''
+        if not effective_anchor and self.cfg.get('context_scope') == 'message' and msg.get('chat_type') not in (None, 0, 1):
+            effective_anchor = str(msg.get('msg_id') or '')
         try:
-            out = await self.backend.run(session_key, prompt, chat_id=str(msg.get('chat_id') or ''), anchor=(msg.get('anchor') or ''))
+            out = await self.backend.run(session_key, prompt, chat_id=str(msg.get('chat_id') or ''), anchor=effective_anchor)
         finally:
             # 第一轮没跑成功时会话还没建立(下次会换一个新会话),记忆下次要重新附上
             if not self.backend.session_started(session_key):

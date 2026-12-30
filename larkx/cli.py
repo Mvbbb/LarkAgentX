@@ -208,10 +208,19 @@ def cmd_send(args):
         return True
 
     if text.strip():
-        # 回复署名只加在 agent 发的消息上
-        sig = (accounts.get_settings(args.account).get('reply_signature') or '').strip() if agent else ''
-        if sig:
-            text = f'{text.rstrip()}\n\n{sig}'
+        # 回复署名与 session 回执只加在 agent 发的消息上
+        if agent:
+            footer = []
+            sig = (accounts.get_settings(args.account).get('reply_signature') or '').strip()
+            if sig:
+                footer.append(sig)
+            sid = os.environ.get('LARKX_SESSION_ID', '').strip()
+            if sid:
+                backend = os.environ.get('LARKX_AGENT_BACKEND', '').strip().lower()
+                label = {'claude': 'Claude', 'codex': 'Codex'}.get(backend, 'Agent')
+                footer.append(f'{label} session: {sid}')
+            if footer:
+                text = f'{text.rstrip()}\n\n' + '\n'.join(footer)
         try:
             mentions = _parse_mentions(client, args.chat_id, args.mention)
         except ValueError as e:
@@ -346,6 +355,43 @@ def _task_add(args, st, tasks) -> int:
                           created_by='agent' if _is_agent() else 'user')
     when = f'每天 {daily}' if daily else run_at.strftime('%Y-%m-%d %H:%M')
     print(f'已添加定时任务 #{task_id}: {when} {content}')
+    return 0
+
+
+def cmd_inbox(args):
+    from .inbox import export_inbox
+    try:
+        result = export_inbox(
+            args.account,
+            after_id=args.after_id,
+            limit=args.limit,
+            since_ts=args.since,
+            baseline=args.baseline,
+            enrich=not args.no_enrich,
+            all_types=args.all_types,
+        )
+    except Exception as e:
+        print(f'inbox 读取失败: {e}', file=sys.stderr)
+        return 1
+    if args.json:
+        _print_json(result)
+        return 0
+    if result.get('baseline'):
+        print(f"latest_row_id={result.get('latest_row_id')}")
+        return 0
+    for m in result.get('messages', []):
+        ts = datetime.fromtimestamp(m['create_time']).strftime('%m-%d %H:%M') if m.get('create_time') else ''
+        flags = []
+        if m.get('at_me'):
+            flags.append('@me')
+        if m.get('chat_muted'):
+            flags.append('muted')
+        if m.get('sender_is_bot'):
+            flags.append('bot')
+        tag = f" [{'/'.join(flags)}]" if flags else ''
+        print(f"[{m.get('row_id')}] {ts} {m.get('chat_name') or m.get('chat_id')} / {m.get('sender_name') or m.get('sender_id')}{tag}: {str(m.get('content') or '')[:120]}")
+    for warning in result.get('warnings', []):
+        print(f"warning: {warning}", file=sys.stderr)
     return 0
 
 
@@ -608,6 +654,15 @@ def main():
     q.add_argument('--root', help='话题 id(配合 --chat)')
     q = tsub.add_parser('rm', parents=[sub_acct], help='删除定时任务')
     q.add_argument('args', nargs=1, metavar='编号')
+    p = sub.add_parser('inbox', parents=[acct], help='导出收到的消息（含 @我 / 群免打扰 / 机器人标记），供本地消费者按 row_id 增量读取')
+    p.add_argument('--after-id', type=int, default=0, help='只返回 row_id 大于此值的收到的消息')
+    p.add_argument('--limit', type=int, default=200, help='最多返回多少条，默认 200')
+    p.add_argument('--since', type=int, help='只看 create_time >= 该 unix 时间戳（秒）的消息')
+    p.add_argument('--baseline', action='store_true', help='不返回消息，只返回当前最大 row_id')
+    p.add_argument('--all-types', action='store_true', help='包含卡片/系统/图片等全部消息类型（默认仅导出文本与富文本）')
+    p.add_argument('--no-enrich', action='store_true', help='跳过 @我/免打扰/机器人 网关补充（离线可用）')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(fn=cmd_inbox)
     p = sub.add_parser('config', parents=[acct], help='查看生效中的配置(配置项写在 .env 里)')
     p.set_defaults(fn=cmd_config)
     p = sub.add_parser('chats', parents=[acct], help='列出本地会话')

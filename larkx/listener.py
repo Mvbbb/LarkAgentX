@@ -347,13 +347,15 @@ class Listener:
         await reply_fn(chat_id, text, anchor or None, None if anchor else msg.get('msg_id'))
 
     def _ack(self, msg: dict):
-        """收到要处理的消息先点个 👌。注意:点在别人的消息上,那条消息会变成已读。"""
+        """收到要处理的消息先加个回执表情（默认 👌，可配 ack_reaction_emoji，如 Typing）。
+        注意:点在别人的消息上,那条消息可能会变成已读。"""
         if not (self.cfg.get('ack_reaction') and msg.get('msg_id')):
             return
+        emoji = str(self.cfg.get('ack_reaction_emoji') or 'OK').strip() or 'OK'
 
         async def go():
             try:
-                await asyncio.to_thread(self.client.add_reaction, msg['msg_id'])
+                await asyncio.to_thread(self.client.add_reaction, msg['msg_id'], emoji)
             except Exception as e:
-                self.log.debug(f'点 👌 失败: {e}')
+                self.log.debug(f'点回执表情 {emoji} 失败: {e}')
         asyncio.ensure_future(go())

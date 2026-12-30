@@ -229,6 +229,17 @@ class Storage:
         finally:
             s.close()
 
+    def get_chat_type(self, chat_id: str) -> int:
+        s = self.Session()
+        try:
+            chat = s.query(Chat.chat_type).filter_by(chat_id=str(chat_id)).first()
+            if chat and chat[0]:
+                return int(chat[0])
+            row = s.query(Message.chat_type).filter(Message.chat_id == str(chat_id), Message.chat_type > 0).first()
+            return int(row[0]) if row and row[0] else 0
+        finally:
+            s.close()
+
     def session_get(self, session_key: str):
         s = self.Session()
         try:

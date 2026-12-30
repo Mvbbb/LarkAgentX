@@ -42,17 +42,20 @@ class SettingsIn(BaseModel):
     remark: str = Field('', max_length=40)                # 备注名,可留空(留空显示飞书里的姓名)
     autostart: bool = False
     agent_backend: Literal['claude', 'codex', 'none']
+    # 可选的启动器/命令路径,留空用后端默认二进制(claude / codex)
+    agent_command: str = Field('', max_length=500)
     # 模型名会作为命令行参数传给 agent CLI,不允许以 - 开头,免得被当成别的开关
     agent_model: str = Field('', max_length=100, pattern=r'^([A-Za-z0-9][A-Za-z0-9_.:/-]*)?$')
     workdir: str = Field('', max_length=500)
     agent_timeout: int = Field(7200, ge=0, le=86400)        # 秒;0 = 不限
     system_prompt: str = Field('', max_length=8000)
-    context_scope: Literal['anchor', 'chat', 'global'] = 'anchor'
+    context_scope: Literal['anchor', 'chat', 'global', 'message'] = 'anchor'
     mark_read: bool = True
     reply_in_topic: bool = True                           # 话题里的消息: 回到话题 / 发到外面的主会话
     reply_mode: Literal['direct', 'quote', 'thread'] = 'direct'   # 主会话的消息: 直接发 / 引用 / 开话题
     reply_signature: str = Field('', max_length=100)      # 加在 agent 发的消息末尾
-    ack_reaction: bool = False       # 交给 agent 的消息先点个 👌
+    ack_reaction: bool = False       # 交给 agent 的消息先加个回执表情
+    ack_reaction_emoji: str = Field('OK', max_length=64)   # 回执表情 emoji_type，如 Typing（敲键盘）
     deny_reply: str = Field('', max_length=500)           # 不在「只处理这些发送者」里的人触发时回的话
     memory_enabled: bool = False
     memory_review_at: str = Field('00:00', pattern=r'^(([01]\d|2[0-3]):[0-5]\d)?$')   # 每日回顾时间,空 = 不回顾
